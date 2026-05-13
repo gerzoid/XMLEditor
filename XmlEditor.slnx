@@ -1,0 +1,6 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/XmlEditor.App/XmlEditor.App.csproj" />
+    <Project Path="src/XmlEditor.Core/XmlEditor.Core.csproj" />
+  </Folder>
+</Solution>

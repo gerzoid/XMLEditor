@@ -1,0 +1,510 @@
+﻿<Window x:Class="XmlEditor.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:local="clr-namespace:XmlEditor.App"
+        xmlns:vm="clr-namespace:XmlEditor.App.Mvvm"
+        xmlns:conv="clr-namespace:XmlEditor.App.Converters"
+        mc:Ignorable="d"
+        Title="{Binding WindowTitle}"
+        Height="720" Width="1280"
+        FontFamily="{StaticResource UiFont}"
+        FontSize="13"
+        Foreground="{DynamicResource TextBrush}"
+        Background="{DynamicResource BgBrush}"
+        UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Display"
+        AllowDrop="True"
+        Drop="Window_Drop"
+        DragOver="Window_DragOver">
+    <Window.DataContext>
+        <vm:MainViewModel/>
+    </Window.DataContext>
+    <Window.Resources>
+        <conv:BoolToVisibilityConverter x:Key="BoolToVis"/>
+        <conv:BoolToVisibilityConverter x:Key="BoolToVisInv" Invert="True"/>
+        <conv:NullToVisibilityConverter x:Key="NotNullToVis" Invert="True"/>
+        <conv:NotNullToBoolConverter x:Key="NotNullToBool"/>
+
+        <!-- Custom TreeViewItem template. Stock WPF (Aero) puts the header
+             into a Grid column with Width="Auto", which sizes the header to
+             its content. That breaks any HierarchicalDataTemplate that tries
+             to use a 2-column "tag | value" layout: the value cell glues to
+             the right edge of the tag text instead of sitting at the row's
+             right edge. Here we replace the template with a DockPanel where
+             the ContentPresenter takes the full remaining width, so the inner
+             Grid (defined in the HierarchicalDataTemplate) gets the entire
+             row width. Indentation is applied to the child ItemsPresenter,
+             so each level adds 16px and the row's right edge stays anchored
+             to the TreeView, giving us a real TreeListView feel. -->
+        <Style TargetType="TreeViewItem">
+            <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}"/>
+            <Setter Property="IsSelected" Value="{Binding IsSelected, Mode=TwoWay}"/>
+            <Setter Property="Visibility" Value="{Binding IsVisible, Converter={StaticResource BoolToVis}}"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TreeViewItem">
+                        <StackPanel>
+                            <Border x:Name="HeaderBorder" Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    SnapsToDevicePixels="True">
+                                <DockPanel LastChildFill="True">
+                                    <ToggleButton x:Name="Expander" DockPanel.Dock="Left"
+                                                  Style="{x:Null}"
+                                                  IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
+                                                  ClickMode="Press" Focusable="False"
+                                                  Width="16" Height="16" Margin="2,0,2,0"
+                                                  VerticalAlignment="Center" Visibility="Hidden">
+                                        <ToggleButton.Template>
+                                            <ControlTemplate TargetType="ToggleButton">
+                                                <Grid Background="Transparent">
+                                                    <Path x:Name="Arrow" Stroke="{DynamicResource TextSecondaryBrush}" StrokeThickness="1.4"
+                                                          Data="M 4,2 L 8,6 L 4,10" Fill="Transparent"
+                                                          HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                </Grid>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsChecked" Value="True">
+                                                        <Setter TargetName="Arrow" Property="Data" Value="M 2,4 L 6,8 L 10,4"/>
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </ToggleButton.Template>
+                                    </ToggleButton>
+                                    <ContentPresenter ContentSource="Header"
+                                                      HorizontalAlignment="Stretch"
+                                                      VerticalAlignment="Center"/>
+                                </DockPanel>
+                            </Border>
+                            <ItemsPresenter x:Name="ItemsHost" Margin="16,0,0,0" Visibility="Collapsed"/>
+                        </StackPanel>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsExpanded" Value="True">
+                                <Setter TargetName="ItemsHost" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                            <Trigger Property="HasItems" Value="True">
+                                <Setter TargetName="Expander" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="HeaderBorder" Property="Background" Value="{DynamicResource SelectionBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding MatchesFilter}" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource HighlightBrush}"/>
+                </DataTrigger>
+                <!-- Attribute rows are virtual children added so split view
+                     can list them XMLViewer2-style. In default view the Header
+                     already shows them inline on the element row, so collapse
+                     them to avoid duplication. -->
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding IsAttribute}" Value="True"/>
+                        <Condition Binding="{Binding DataContext.IsSplitView, RelativeSource={RelativeSource AncestorType=Window}}" Value="False"/>
+                    </MultiDataTrigger.Conditions>
+                    <Setter Property="Visibility" Value="Collapsed"/>
+                </MultiDataTrigger>
+            </Style.Triggers>
+        </Style>
+
+        <!-- Single implicit template used at every tree level. We previously
+             tried swapping TreeView.ItemTemplate via a DataTrigger, but nested
+             TreeViewItems fell back to the implicit DataType template, which
+             broke the layout at every depth except the root. Here a single
+             template adapts to IsSplitView: in default view the tag cell
+             shows the full Header (tag + inline attrs + ⟶ text) and the
+             value cell is collapsed; in split view the tag cell shows just
+             the qualified tag/@attribute name and the value cell appears on
+             the right with shared, resizable width. -->
+        <HierarchicalDataTemplate DataType="{x:Type vm:TreeNodeViewModel}" ItemsSource="{Binding Children}">
+            <DockPanel HorizontalAlignment="Stretch" LastChildFill="True"
+                       Background="Transparent"
+                       MouseLeftButtonDown="TreeRow_MouseLeftButtonDown">
+                <Border x:Name="ValueCell" DockPanel.Dock="Right"
+                        Width="{Binding DataContext.ValueColumnWidth, RelativeSource={RelativeSource AncestorType=TreeView}}"
+                        Visibility="{Binding DataContext.IsSplitView, RelativeSource={RelativeSource AncestorType=TreeView}, Converter={StaticResource BoolToVis}}"
+                        Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,0,0"
+                        Padding="8,1">
+                    <TextBlock Text="{Binding ValueOnly}" FontFamily="Consolas"
+                               Foreground="{DynamicResource ValueTextBrush}" TextTrimming="CharacterEllipsis"
+                               VerticalAlignment="Center"/>
+                </Border>
+                <TextBlock x:Name="TagCell" FontFamily="Consolas" Padding="0,1" VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="FontWeight" Value="SemiBold"/>
+                            <Setter Property="Text" Value="{Binding Header}"/>
+                            <!-- TextBlock.Foreground inherits from the visual
+                                 tree, but TreeViewItem's default ContentPresenter
+                                 chain doesn't reliably forward our themed value.
+                                 Set it explicitly so tags stay visible in dark
+                                 mode. -->
+                            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding DataContext.IsSplitView, RelativeSource={RelativeSource AncestorType=TreeView}}" Value="True">
+                                    <Setter Property="Text" Value="{Binding TagOnly}"/>
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding IsAttribute}" Value="True">
+                                    <Setter Property="FontWeight" Value="Normal"/>
+                                    <Setter Property="FontStyle" Value="Italic"/>
+                                    <Setter Property="Foreground" Value="{DynamicResource AttributeTextBrush}"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+            </DockPanel>
+        </HierarchicalDataTemplate>
+    </Window.Resources>
+
+    <Window.InputBindings>
+        <KeyBinding Modifiers="Ctrl" Key="O" Command="{Binding OpenCommand}"/>
+        <KeyBinding Modifiers="Ctrl" Key="S" Command="{Binding SaveCommand}"/>
+        <KeyBinding Modifiers="Ctrl" Key="Z" Command="{Binding UndoCommand}"/>
+        <KeyBinding Modifiers="Ctrl" Key="Y" Command="{Binding RedoCommand}"/>
+        <KeyBinding Key="F3" Command="{Binding FindNextCommand}"/>
+        <KeyBinding Modifiers="Shift" Key="F3" Command="{Binding FindPreviousCommand}"/>
+        <KeyBinding Key="F4" Command="{Binding FindSameNextCommand}"/>
+        <KeyBinding Modifiers="Ctrl" Key="C" Command="{Binding CopyValueCommand}"/>
+        <KeyBinding Modifiers="Ctrl+Shift" Key="C" Command="{Binding CopyTagCommand}"/>
+    </Window.InputBindings>
+
+    <DockPanel>
+        <!-- Toolbar -->
+        <ToolBarTray DockPanel.Dock="Top">
+            <ToolBar>
+                <Button Command="{Binding OpenCommand}" Content="📂  Открыть" ToolTip="Ctrl+O"/>
+                <Button Command="{Binding SaveCommand}" Content="💾  Сохранить" ToolTip="Ctrl+S"/>
+                <Button Command="{Binding SaveAsCommand}" Content="Сохранить как…"/>
+                <Button Command="{Binding SaveFilteredAsCommand}" Content="Отфильтр. как…"
+                        ToolTip="Сохранить только видимые после фильтра узлы (доступно при активном фильтре)"/>
+                <Separator/>
+                <Button Command="{Binding UndoCommand}" Content="↶  Отмена" ToolTip="Ctrl+Z"/>
+                <Button Command="{Binding RedoCommand}" Content="↷  Вернуть" ToolTip="Ctrl+Y"/>
+                <Separator/>
+                <Button Command="{Binding ComputeStatisticsCommand}" Content="📊  Статистика"/>
+                <Button Command="{Binding ExportToExcelCommand}" Content="📄  Excel…"
+                        ToolTip="Развернуть повторяющиеся узлы в строки и сохранить как XLSX/CSV"/>
+                <Button Command="{Binding ExportToJsonCommand}" Content="📋  JSON…"
+                        ToolTip="Сохранить весь документ как JSON (учитывает активный фильтр)"/>
+                <Separator/>
+                <ToggleButton IsChecked="{Binding IsSplitView}"
+                              Content="🗂  Со значениями"
+                              ToolTip="Переключить вид: компактное дерево / дерево со столбцом значений"/>
+                <ToggleButton IsChecked="{Binding IsDarkTheme}"
+                              Content="🌓  Тёмная тема"
+                              ToolTip="Переключить светлую и тёмную тему оформления"/>
+                <Separator/>
+                <Button Command="{Binding RegisterAsDefaultXmlViewerCommand}"
+                        Content="🔗  Сделать просмотрщиком XML"
+                        ToolTip="Зарегистрировать это приложение в Windows как обработчик .xml — после этого можно выбрать его по умолчанию"/>
+            </ToolBar>
+            <ToolBar>
+                <TextBlock Text="Поиск" VerticalAlignment="Center" Margin="2,0,6,0"
+                           Foreground="{DynamicResource TextSecondaryBrush}"/>
+                <TextBox Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged, Delay=250}"
+                         Width="220" VerticalAlignment="Center"
+                         ToolTip="Введите запрос — переходит к первому совпадению">
+                    <TextBox.InputBindings>
+                        <KeyBinding Key="Enter" Command="{Binding FindNextCommand}"/>
+                    </TextBox.InputBindings>
+                </TextBox>
+                <Button Command="{Binding FindPreviousCommand}" Content="◀" ToolTip="Предыдущее (Shift+F3)"/>
+                <Button Command="{Binding FindNextCommand}" Content="Найти ▶" ToolTip="Следующее (F3)"/>
+                <TextBlock Text="{Binding SearchStatus}" VerticalAlignment="Center" Margin="10,0,4,0"
+                           Foreground="{DynamicResource TextSecondaryBrush}" MinWidth="140"/>
+            </ToolBar>
+        </ToolBarTray>
+
+        <!-- Status bar -->
+        <StatusBar DockPanel.Dock="Bottom">
+            <StatusBarItem><TextBlock Text="{Binding Status}"/></StatusBarItem>
+            <StatusBarItem HorizontalAlignment="Right">
+                <ProgressBar Width="160" Height="14"
+                             Minimum="0" Maximum="1"
+                             Value="{Binding LoadProgress}"
+                             Visibility="{Binding IsLoading, Converter={StaticResource BoolToVis}}"/>
+            </StatusBarItem>
+        </StatusBar>
+
+        <!-- Main content -->
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="6"/>
+                <ColumnDefinition Width="2*"/>
+                <ColumnDefinition Width="6"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- Filter & Statistics column -->
+            <Border Grid.Column="0" Background="{DynamicResource SurfaceBrush}"
+                    BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,1,0">
+            <DockPanel>
+                <Expander Header="Фильтр" DockPanel.Dock="Top" IsExpanded="True">
+                    <StackPanel Margin="10,6,10,10">
+                        <TextBlock Text="Выражение (например: tag = &quot;book&quot; AND price &gt; 10)"
+                                   TextWrapping="Wrap" FontSize="11"
+                                   Foreground="{DynamicResource TextSecondaryBrush}"/>
+                        <TextBox Text="{Binding FilterExpression, UpdateSourceTrigger=PropertyChanged}"
+                                 AcceptsReturn="False" Margin="0,4"
+                                 FontFamily="{StaticResource MonoFont}"/>
+                        <TextBlock Text="{Binding FilterError}"
+                                   Foreground="{DynamicResource DangerBrush}" TextWrapping="Wrap"
+                                   Visibility="{Binding FilterError, Converter={StaticResource NotNullToVis}}"/>
+                        <TextBlock Margin="0,2,0,6" Foreground="{DynamicResource TextSecondaryBrush}">
+                            <Run Text="Совпадений: "/>
+                            <Run Text="{Binding FilterMatchCount, Mode=OneWay}"
+                                 Foreground="{DynamicResource TextBrush}" FontWeight="SemiBold"/>
+                        </TextBlock>
+                        <StackPanel Orientation="Horizontal">
+                            <Button Command="{Binding ApplyFilterCommand}" Content="Применить"/>
+                            <Button Command="{Binding ClearFilterCommand}" Content="Сброс"/>
+                            <Button Command="{Binding SaveFilterCommand}" Content="Сохр.условие"
+                                    ToolTip="Сохранить условие фильтра в JSON"/>
+                            <Button Command="{Binding LoadFilterCommand}" Content="Загр.условие"
+                                    ToolTip="Загрузить условие фильтра из JSON"/>
+                        </StackPanel>
+                        <Button Command="{Binding SaveFilteredAsCommand}"
+                                Content="💾  Сохранить отфильтрованный XML как…"
+                                Margin="0,8,0,0" HorizontalAlignment="Stretch"
+                                ToolTip="Сохранить только видимые (соответствующие фильтру) узлы в новый XML-файл"/>
+                    </StackPanel>
+                </Expander>
+
+                <TabControl>
+                    <TabItem Header="Сводка">
+                        <Grid Margin="6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <TextBlock Text="Всего элементов:" Margin="0,2"/>
+                            <TextBlock Grid.Column="1" Text="{Binding Statistics.TotalElements}" Margin="6,2"/>
+                            <TextBlock Grid.Row="1" Text="Уникальных тегов:" Margin="0,2"/>
+                            <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding Statistics.UniqueTags}" Margin="6,2"/>
+                            <TextBlock Grid.Row="2" Text="Макс. глубина:" Margin="0,2"/>
+                            <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding Statistics.MaxDepth}" Margin="6,2"/>
+                            <TextBlock Grid.Row="3" Text="Средняя глубина:" Margin="0,2"/>
+                            <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding Statistics.AverageDepth, StringFormat=F2}" Margin="6,2"/>
+                            <TextBlock Grid.Row="4" Text="Атрибутов:" Margin="0,2"/>
+                            <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding Statistics.TotalAttributes}" Margin="6,2"/>
+                            <TextBlock Grid.Row="5" Text="Символов текста:" Margin="0,2"/>
+                            <TextBlock Grid.Row="5" Grid.Column="1" Text="{Binding Statistics.TotalTextChars}" Margin="6,2"/>
+                        </Grid>
+                    </TabItem>
+                    <TabItem Header="Теги">
+                        <DataGrid ItemsSource="{Binding Statistics.TagCounts}" AutoGenerateColumns="False"
+                                  IsReadOnly="True" HeadersVisibility="Column"
+                                  EnableRowVirtualization="True">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Тег" Binding="{Binding Name}" Width="*"/>
+                                <DataGridTextColumn Header="Кол-во" Binding="{Binding Count}" Width="80"/>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </TabItem>
+                    <TabItem Header="Атрибуты">
+                        <DataGrid ItemsSource="{Binding Statistics.AttributeCounts}" AutoGenerateColumns="False"
+                                  IsReadOnly="True" HeadersVisibility="Column"
+                                  EnableRowVirtualization="True">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Атрибут" Binding="{Binding Name}" Width="*"/>
+                                <DataGridTextColumn Header="Кол-во" Binding="{Binding Count}" Width="80"/>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </TabItem>
+                    <TabItem Header="Значения">
+                        <DataGrid ItemsSource="{Binding Statistics.TopValues}" AutoGenerateColumns="False"
+                                  IsReadOnly="True" HeadersVisibility="Column"
+                                  EnableRowVirtualization="True">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Значение" Binding="{Binding Name}" Width="*"/>
+                                <DataGridTextColumn Header="Кол-во" Binding="{Binding Count}" Width="80"/>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </TabItem>
+                </TabControl>
+            </DockPanel>
+            </Border>
+
+            <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" Width="6"/>
+
+            <!-- Single TreeView; the item template switches to a two-cell
+                 (tag | value) layout when "Со значениями" is on, mirroring the
+                 TreeListView (View=Details) approach used by XMLViewer2.
+                 WPF doesn't ship a real TreeListView, so we fake one: a column
+                 header row above the tree + a Grid template inside each row
+                 with a right-aligned 280px value cell. The header row and the
+                 row template share the same 280px right column, so values line
+                 up vertically regardless of tree depth. -->
+            <Border Grid.Column="2" Background="{DynamicResource SurfaceBrush}">
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Top" Style="{StaticResource SectionHeader}"
+                           Text="{Binding ViewModeLabel}"/>
+
+                <!-- Column header row, only in split view. Right edge is
+                     padded by the vertical-scrollbar width so the header's
+                     "Значение" cell aligns with each row's value cell (rows
+                     live inside the TreeView's ScrollViewer and lose that
+                     space). The 4 px Thumb between the cells drives
+                     ValueColumnWidth, which is the single source of truth for
+                     every row's value-cell width. -->
+                <DockPanel DockPanel.Dock="Top"
+                           Visibility="{Binding IsSplitView, Converter={StaticResource BoolToVis}}">
+                    <Border DockPanel.Dock="Right" Background="{DynamicResource SurfaceAltBrush}"
+                            Width="{x:Static SystemParameters.VerticalScrollBarWidth}"/>
+                    <Border Background="{DynamicResource SurfaceAltBrush}"
+                            BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Тег" FontWeight="SemiBold" Padding="10,5"
+                                       Foreground="{DynamicResource TextBrush}"/>
+                            <Thumb Grid.Column="1" Width="4" Cursor="SizeWE"
+                                   DragDelta="ValueColumnSplitter_DragDelta">
+                                <Thumb.Template>
+                                    <ControlTemplate TargetType="Thumb">
+                                        <Border Background="{DynamicResource BorderStrongBrush}"/>
+                                    </ControlTemplate>
+                                </Thumb.Template>
+                            </Thumb>
+                            <Border Grid.Column="2"
+                                    Width="{Binding ValueColumnWidth}"
+                                    BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0">
+                                <TextBlock Text="Значение" FontWeight="SemiBold" Padding="10,5"
+                                           Foreground="{DynamicResource TextBrush}"/>
+                            </Border>
+                        </Grid>
+                    </Border>
+                </DockPanel>
+
+                <TreeView Name="MainTreeView"
+                          ItemsSource="{Binding Roots}"
+                          HorizontalContentAlignment="Stretch"
+                          BorderThickness="0"
+                          VirtualizingStackPanel.IsVirtualizing="True"
+                          VirtualizingStackPanel.VirtualizationMode="Recycling"
+                          VirtualizingStackPanel.ScrollUnit="Pixel"
+                          ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                          ScrollViewer.VerticalScrollBarVisibility="Auto"
+                          ScrollViewer.IsDeferredScrollingEnabled="True"
+                          SelectedItemChanged="MainTreeView_SelectedItemChanged">
+                    <TreeView.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <VirtualizingStackPanel IsVirtualizing="True" VirtualizationMode="Recycling"/>
+                        </ItemsPanelTemplate>
+                    </TreeView.ItemsPanel>
+                    <TreeView.ContextMenu>
+                        <ContextMenu>
+                            <MenuItem Header="Раскрыть дочерние узлы"
+                                      Command="{Binding ExpandSubtreeCommand}"
+                                      InputGestureText="Двойной клик"/>
+                            <MenuItem Header="Найти такой же далее"
+                                      Command="{Binding FindSameNextCommand}"
+                                      InputGestureText="F4"/>
+                            <Separator/>
+                            <MenuItem Header="Копировать тег" Command="{Binding CopyTagCommand}"
+                                      InputGestureText="Ctrl+Shift+C"/>
+                            <MenuItem Header="Копировать значение" Command="{Binding CopyValueCommand}"
+                                      InputGestureText="Ctrl+C"/>
+                            <Separator/>
+                            <MenuItem Header="Экспорт тега в Excel (вертикально)…"
+                                      Command="{Binding ExportSelectedNodeToExcelCommand}"/>
+                            <MenuItem Header="Экспорт тега в JSON…"
+                                      Command="{Binding ExportSelectedNodeToJsonCommand}"/>
+                            <Separator/>
+                            <MenuItem Header="Добавить дочерний…" Command="{Binding AddChildCommand}"/>
+                            <MenuItem Header="Удалить" Command="{Binding RemoveNodeCommand}"/>
+                        </ContextMenu>
+                    </TreeView.ContextMenu>
+                </TreeView>
+            </DockPanel>
+            </Border>
+
+            <GridSplitter Grid.Column="3" HorizontalAlignment="Stretch" Width="6"/>
+
+            <!-- Inspector -->
+            <Border Grid.Column="4" Background="{DynamicResource SurfaceBrush}"
+                    BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,0,0">
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Top" Style="{StaticResource SectionHeader}" Text="Инспектор"/>
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="10,0,10,12"
+                                IsEnabled="{Binding SelectedNode, Converter={StaticResource NotNullToBool}, FallbackValue=False}">
+                        <TextBlock Text="Имя элемента" Style="{StaticResource FieldLabel}"/>
+                        <DockPanel Margin="0,2,0,10">
+                            <Button DockPanel.Dock="Right" Content="✓" Margin="4,0,0,0"
+                                    Command="{Binding ApplyRenameCommand}"
+                                    ToolTip="Зафиксировать (или нажмите Tab/Enter)"/>
+                            <TextBox Text="{Binding SelectedNodeName, UpdateSourceTrigger=LostFocus}"
+                                     PreviewKeyDown="InspectorTextBox_PreviewKeyDown"/>
+                        </DockPanel>
+
+                        <TextBlock Text="Текстовое содержимое  (Ctrl+Enter — зафиксировать)"
+                                   Style="{StaticResource FieldLabel}"/>
+                        <DockPanel Margin="0,2,0,10">
+                            <Button DockPanel.Dock="Right" Content="✓" Margin="4,0,0,0" VerticalAlignment="Top"
+                                    Command="{Binding ApplyTextEditCommand}"
+                                    ToolTip="Зафиксировать (или сместите фокус)"/>
+                            <TextBox Text="{Binding SelectedNodeText, UpdateSourceTrigger=LostFocus}"
+                                     AcceptsReturn="True" TextWrapping="Wrap"
+                                     MinHeight="100" MaxHeight="240"
+                                     VerticalScrollBarVisibility="Auto"
+                                     PreviewKeyDown="InspectorTextBox_PreviewKeyDown"/>
+                        </DockPanel>
+
+                        <TextBlock Text="Атрибуты" FontWeight="SemiBold" Margin="0,4,0,4"
+                                   Foreground="{DynamicResource TextBrush}"/>
+                        <DataGrid ItemsSource="{Binding AttributeRows}" AutoGenerateColumns="False"
+                                  HeadersVisibility="Column" CanUserAddRows="False"
+                                  GridLinesVisibility="Horizontal"
+                                  RowHeaderWidth="0" RowHeight="24"
+                                  Background="{DynamicResource SurfaceBrush}"
+                                  AlternatingRowBackground="{DynamicResource SurfaceAltBrush}"
+                                  BorderBrush="{DynamicResource BorderBrush}"
+                                  HorizontalGridLinesBrush="{DynamicResource BorderBrush}"
+                                  MaxHeight="280" EnableRowVirtualization="True">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Имя" Binding="{Binding Name, UpdateSourceTrigger=LostFocus}" Width="*"/>
+                                <DataGridTextColumn Header="Значение" Binding="{Binding Value, UpdateSourceTrigger=LostFocus}" Width="2*"/>
+                                <DataGridTemplateColumn Header="" Width="40">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <Button Content="✓" Padding="4,0"
+                                                    Command="{Binding DataContext.CommitAttributeCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                    CommandParameter="{Binding}"/>
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
+                            </DataGrid.Columns>
+                        </DataGrid>
+
+                        <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                            <Button Content="＋  Добавить дочерний" Command="{Binding AddChildCommand}"/>
+                            <Button Content="🗑  Удалить" Command="{Binding RemoveNodeCommand}"/>
+                        </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
+            </DockPanel>
+            </Border>
+        </Grid>
+    </DockPanel>
+</Window>
